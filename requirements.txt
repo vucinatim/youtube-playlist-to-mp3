@@ -2,7 +2,8 @@ yt-dlp
 requests
 Flask
 zipstream
-librosa
-numpy
-scipy
+librosa==0.11.0
+numpy<2
+scipy<1.12
 soundfile
+madmom

@@ -61,3 +61,10 @@ next-env.d.ts
 /backend/build/
 /backend/__pycache__/
 **/__pycache__/
+
+# Python virtual environments
+.venv*/
+venv*/
+env*/
+ENV*/
+.ENV*/

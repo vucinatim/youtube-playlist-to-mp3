@@ -7,6 +7,26 @@ def estimate_key_with_librosa(wav_path: str) -> str:
     import numpy as _np
     import librosa as _librosa
 
+    # NumPy 2.x compatibility shims for older deps (e.g., madmom)
+    try:  # pragma: no cover
+        if not hasattr(_np, "float"):
+            _np.float = float  # type: ignore[attr-defined]
+        if not hasattr(_np, "int"):
+            _np.int = int  # type: ignore[attr-defined]
+        if not hasattr(_np, "complex"):
+            _np.complex = complex  # type: ignore[attr-defined]
+        if not hasattr(_np, "bool"):
+            _np.bool = bool  # type: ignore[attr-defined]
+        if not hasattr(_np, "object"):
+            _np.object = object  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    try:
+        _HAVE_MADMOM = True
+    except Exception:
+        _HAVE_MADMOM = False
+
     # Use lower sample rate for speed
     y, sr = _librosa.load(wav_path, sr=11025, mono=True)
     if y.size == 0:
@@ -68,6 +88,24 @@ def perform_full_analysis(mp3_path: str) -> dict:
     import numpy as _np
     import librosa as _librosa
 
+    # Python 3.10+ compatibility shim for packages importing from 'collections'
+    try:  # pragma: no cover
+        import collections as _collections
+        import collections.abc as _abc
+
+        for _name in (
+            "MutableSequence",
+            "MutableMapping",
+            "Mapping",
+            "Sequence",
+        ):
+            if not hasattr(_collections, _name) and hasattr(_abc, _name):
+                setattr(_collections, _name, getattr(_abc, _name))
+    except Exception:
+        pass
+
+    # We'll invoke madmom via the dedicated Python 3.10 venv runner
+
     analysis = {}
     print(f"[Analysis] Starting full analysis for: {os.path.basename(mp3_path)}")
     t_start = time.time()
@@ -79,10 +117,48 @@ def perform_full_analysis(mp3_path: str) -> dict:
         # Turned off for now, its too inacurate
         # analysis["segments"] = analyze_segments(y, sr)
 
-        # BPM detection
-        tempo, beats = _librosa.beat.beat_track(y=y, sr=sr, units="time")
-        if tempo:
-            analysis["bpm"] = round(float(tempo), 1)
+        # madmom beat tracking via subprocess runner (Python 3.10 venv)
+        import json as _json
+        import subprocess as _subprocess
+
+        beats = _np.array([], dtype=float)
+        runner = os.path.join(os.path.dirname(__file__), "madmom_runner.py")
+        py310 = os.path.abspath(
+            os.path.join(
+                os.path.dirname(__file__), "..", "..", ".venv310", "bin", "python"
+            )
+        )
+        try:
+            env310 = os.environ.copy()
+            env310["PYTHONPATH"] = (
+                ""  # prevent leaking main env site-packages (numpy 2.x)
+            )
+            proc = _subprocess.run(
+                [py310, runner, mp3_path],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env310,
+            )
+            if proc.stdout:
+                try:
+                    data = _json.loads(proc.stdout.strip())
+                    if data.get("error"):
+                        print(f"[Analysis] madmom runner error: {data['error']}")
+                    if data.get("beats"):
+                        beats = _np.asarray(data["beats"], dtype=float)
+                    if data.get("bpm"):
+                        analysis["bpm"] = float(data["bpm"])
+                except Exception as _e2:
+                    print(
+                        f"[Analysis] madmom runner parse failed: {proc.stdout} :: {_e2}"
+                    )
+            if proc.returncode not in (0, None):
+                print(
+                    f"[Analysis] madmom runner non-zero exit: {proc.returncode} :: {proc.stderr}"
+                )
+        except Exception as _e:
+            print(f"[Analysis] madmom runner failed: {_e}")
 
         # Energy detection (RMS)
         rms = _librosa.feature.rms(y=y)[0]
@@ -90,7 +166,7 @@ def perform_full_analysis(mp3_path: str) -> dict:
             analysis["energy"] = round(float(_np.mean(rms) * 100), 1)
 
         # Danceability (more complex, using beat variance)
-        if tempo and beats.size > 2:
+        if beats.size > 2:
             beat_intervals = _np.diff(beats)
             # High variance in beat intervals can indicate less steady rhythm
             # We map lower variance to higher danceability
